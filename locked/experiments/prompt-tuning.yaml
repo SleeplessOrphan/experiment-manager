@@ -1,0 +1,28 @@
+# LOCKED. Only Kirsten changes this file (see .github/CODEOWNERS).
+# The loop reads it; nothing the loop writes can change it.
+name: prompt-tuning
+goal: Raise Claude Haiku's accuracy on maths word problems without making its answers longer.
+job: prompt-tuning
+runner: local            # later: a GPU runner name; nothing else changes
+reward: Accuracy on 300 locked GSM8K test problems (exact match on the final number).
+
+limits:
+  avg_output_tokens_ratio: 1.2   # challenger may use at most 1.2x the champion's average output tokens
+  max_prompt_tokens: 3000        # system prompt + worked examples, estimated as characters / 4
+  max_examples: 8
+
+gate:
+  screen_on_dev: true      # a challenger that doesn't beat the champion on dev never touches the test set
+  margin_points: 3         # must beat the champion on the test set by at least 3 percentage points
+  max_p_value: 0.1         # paired sign test on the questions that flipped
+
+budget:
+  per_experiment_usd: 0.30
+  monthly_usd: 15
+
+models:
+  proposer: claude-sonnet-5-5
+  proposer_effort: medium
+  answerer: claude-haiku-5-5
+  answerer_effort: low
+  answerer_max_tokens: 2000

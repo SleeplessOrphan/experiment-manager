@@ -1,0 +1,3 @@
+# Only Kirsten may change the scorer, gate, spend guard, experiment files and test data.
+/locked/ @SleeplessOrphan
+/.github/ @SleeplessOrphan
