@@ -1,0 +1,74 @@
+name: Run experiment
+
+# Three experiments a day (07:00, 13:00 and 19:00 UTC), or on demand from the Actions tab.
+on:
+  schedule:
+    - cron: "0 7,13,19 * * *"
+  workflow_dispatch:
+    inputs:
+      experiment:
+        description: Experiment name (a file in locked/experiments/)
+        default: prompt-tuning
+      count:
+        description: How many experiments to run, one after another
+        default: "1"
+
+# Never two runs at once: each experiment builds on the last champion.
+concurrency:
+  group: experiment-loop
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      EXPERIMENT: ${{ inputs.experiment || 'prompt-tuning' }}
+      COUNT: ${{ inputs.count || '1' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Check the API key is set
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          if [ -z "$ANTHROPIC_API_KEY" ]; then
+            echo "::error::Add ANTHROPIC_API_KEY under Settings > Secrets and variables > Actions"
+            exit 1
+          fi
+      - name: Run
+        id: loop
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: npm run loop -- run "$EXPERIMENT" "$COUNT" 2>&1 | tee loop.log; exit ${PIPESTATUS[0]}
+      - name: Save results
+        if: always()
+        run: |
+          git config user.name "experiment-bot"
+          git config user.email "experiment-bot@users.noreply.github.com"
+          git add data/
+          git diff --cached --quiet && exit 0
+          git commit -m "Experiment results for $EXPERIMENT"
+          git pull --rebase origin main
+          git push
+      - name: Flag a stop
+        if: failure()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require("fs");
+            const log = fs.existsSync("loop.log") ? fs.readFileSync("loop.log", "utf8").slice(-3000) : "No log";
+            const title = "Experiment loop needs attention";
+            const body = `Run: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}\n\n\`\`\`\n${log}\n\`\`\``;
+            const { data: open } = await github.rest.issues.listForRepo({ ...context.repo, state: "open" });
+            const existing = open.find((i) => i.title === title);
+            if (existing) await github.rest.issues.createComment({ ...context.repo, issue_number: existing.number, body });
+            else await github.rest.issues.create({ ...context.repo, title, body });

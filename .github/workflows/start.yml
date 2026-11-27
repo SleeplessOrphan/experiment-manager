@@ -1,0 +1,35 @@
+name: Start experiment
+
+# Run once per experiment: scores the starting candidate on dev and test and saves champion v1.
+on:
+  workflow_dispatch:
+    inputs:
+      experiment:
+        description: Experiment name (a file in locked/experiments/)
+        default: prompt-tuning
+
+permissions:
+  contents: write
+
+jobs:
+  init:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Score the starting candidate
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: npm run loop -- init "${{ inputs.experiment }}"
+      - name: Save champion v1
+        run: |
+          git config user.name "experiment-bot"
+          git config user.email "experiment-bot@users.noreply.github.com"
+          git add data/
+          git commit -m "Champion v1 for ${{ inputs.experiment }}"
+          git push
