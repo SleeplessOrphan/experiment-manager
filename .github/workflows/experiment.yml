@@ -35,22 +35,27 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
-      - name: Check the API key is set
+      - name: Check the experiment has been started
+        id: check
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
           if [ -z "$ANTHROPIC_API_KEY" ]; then
-            echo "::error::Add ANTHROPIC_API_KEY under Settings > Secrets and variables > Actions"
-            exit 1
+            echo "::notice::Skipped: add ANTHROPIC_API_KEY under Settings > Secrets and variables > Actions"
+          elif [ ! -f "data/$EXPERIMENT/champion.json" ]; then
+            echo "::notice::Skipped: run the Start experiment workflow first"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
           fi
+      - if: steps.check.outputs.ready == 'true'
+        run: npm ci
       - name: Run
-        id: loop
+        if: steps.check.outputs.ready == 'true'
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: npm run loop -- run "$EXPERIMENT" "$COUNT" 2>&1 | tee loop.log; exit ${PIPESTATUS[0]}
       - name: Save results
-        if: always()
+        if: always() && steps.check.outputs.ready == 'true'
         run: |
           git config user.name "experiment-bot"
           git config user.email "experiment-bot@users.noreply.github.com"
