@@ -1,13 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { decide, signTestPValue, type EvalSummary } from "../locked/gate";
+import { accuracyGate as decide, signTestPValue } from "../locked/gate";
+import type { EvalSummary } from "../manager/job";
 import { extractAnswer, isCorrect, overlapsTest } from "../locked/scorers/gsm8k";
 import { SpendTracker, BudgetExceeded, monthlyStop } from "../locked/spend";
 import type { LedgerEntry } from "../manager/ledger";
 
 const summary = (right: boolean[], tokens = 100): EvalSummary => ({
   score: right.filter(Boolean).length / right.length,
-  avgOutputTokens: tokens,
-  items: Object.fromEntries(right.map((r, i) => [`q${i}`, r])),
+  details: { avgOutputTokens: tokens },
+  items: Object.fromEntries(right.map((r, i) => [`q${i}`, r ? 1 : 0])),
 });
 
 describe("gsm8k scorer", () => {
@@ -38,8 +39,8 @@ describe("gate", () => {
     const chal = summary(Array.from({ length: 100 }, (_, i) => i < 70));
     const d = decide(champ, chal, rules);
     expect(d.promote).toBe(true);
-    expect(d.wins).toBe(10);
-    expect(d.losses).toBe(0);
+    expect(d.checks.wins).toBe(10);
+    expect(d.checks.losses).toBe(0);
   });
   it("rejects a win below the margin", () => {
     const chal = summary(Array.from({ length: 100 }, (_, i) => i < 62));
@@ -49,7 +50,7 @@ describe("gate", () => {
     // 4-point gain, but from 20 flips right against 16 flips wrong
     const chal = summary(Array.from({ length: 100 }, (_, i) => (i >= 16 && i < 60) || (i >= 60 && i < 80)));
     const d = decide(champ, chal, rules);
-    expect(d.gainPoints).toBeCloseTo(4);
+    expect(d.checks.gainPoints).toBeCloseTo(4);
     expect(d.promote).toBe(false);
   });
   it("rejects answers that got too long", () => {

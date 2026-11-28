@@ -4,7 +4,7 @@
 //   npm run loop -- rollback <experiment> <version>
 import { BudgetExceeded } from "../locked/spend";
 import { Ledger } from "./ledger";
-import { AnthropicLlm } from "./llm";
+import { RoutedLlm } from "./llm";
 import { initChampion, runExperiment } from "./loop";
 
 const [command, name, arg] = process.argv.slice(2);
@@ -15,11 +15,11 @@ if (!command || !name) {
 
 try {
   if (command === "init") {
-    await initChampion(name, { llm: new AnthropicLlm() });
+    await initChampion(name, { llm: new RoutedLlm() });
   } else if (command === "run") {
     const count = Number(arg ?? 1);
     for (let i = 0; i < count; i++) {
-      const e = await runExperiment(name, { llm: new AnthropicLlm() });
+      const e = await runExperiment(name, { llm: new RoutedLlm() });
       console.log(`${e.id} ${e.status} at ${e.stage}: ${e.title} | ${e.reason} | $${e.costUsd.toFixed(3)}`);
       if (e.status === "failed") process.exitCode = 1;
     }

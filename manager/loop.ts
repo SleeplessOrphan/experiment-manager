@@ -1,5 +1,4 @@
 import { BudgetExceeded, SpendTracker, monthlyStop } from "../locked/spend";
-import { decide } from "../locked/gate";
 import { loadExperiment, type Experiment } from "./experiment";
 import { proposerHistory, type Job } from "./job";
 import { getJob } from "./jobs";
@@ -8,6 +7,11 @@ import type { Llm } from "./llm";
 import { getRunner } from "./runner";
 
 export type LoopDeps = { llm: Llm; now?: () => Date; dataRoot?: string };
+
+/** Shows a score the way the experiment file says: a percentage or a plain decimal. */
+export function fmt(exp: Experiment, score: number): string {
+  return exp.target.format === "percent" ? `${(score * 100).toFixed(1)}%` : score.toFixed(4);
+}
 
 /** Scores the starting candidate on dev and test and saves it as champion v1. */
 export async function initChampion(name: string, deps: LoopDeps): Promise<Champion<unknown>> {
@@ -19,20 +23,24 @@ export async function initChampion(name: string, deps: LoopDeps): Promise<Champi
   const usage = spend.record.bind(spend);
   const runner = getRunner(exp.runner);
   const candidate = job.seed();
-  const devOut = await runner.run(job, { experiment: name, job: job.name, candidate, split: "dev" }, { llm: deps.llm, exp, usage });
-  const testOut = await runner.run(job, { experiment: name, job: job.name, candidate, split: "test" }, { llm: deps.llm, exp, usage });
+  const run = (split: "dev" | "test") =>
+    runner.run(job, { experiment: name, job: job.name, candidate, split }, { llm: deps.llm, exp, usage });
+  const devOut = await run("dev");
+  const testOut = await run("test");
   const champion: Champion<unknown> = {
     version: 1,
     since: (deps.now?.() ?? new Date()).toISOString(),
     fromExperiment: null,
-    title: "Starting prompt",
+    title: "Starting point",
     candidate,
-    dev: job.score(devOut, "dev"),
-    test: job.score(testOut, "test"),
+    dev: job.score(devOut, "dev", exp),
+    test: job.score(testOut, "test", exp),
     notes: job.notes(devOut, "dev"),
   };
   ledger.promote(champion);
-  console.log(`Champion v1: dev ${(champion.dev.score * 100).toFixed(1)}%, test ${(champion.test.score * 100).toFixed(1)}%, cost $${spend.spent.toFixed(3)}`);
+  console.log(
+    `${name} champion v1: dev ${fmt(exp, champion.dev.score)}, test ${fmt(exp, champion.test.score)}, cost $${spend.spent.toFixed(3)}`,
+  );
   return champion;
 }
 
@@ -48,17 +56,16 @@ export async function runWith<C>(exp: Experiment, job: Job<C>, deps: LoopDeps): 
   const champion = ledger.champion();
   if (!champion) throw new Error(`${exp.name} has no champion yet. Run: npm run loop -- init ${exp.name}`);
   const entries = ledger.entries();
+
+  const stop = monthlyStop(entries, now, exp.budget.monthly_usd, exp.budget.per_experiment_usd);
+  // Not written to the ledger: nothing was attempted. The CLI exits with an error so the workflow flags it.
+  if (stop) throw new BudgetExceeded(stop);
+
   const id = ledger.nextId();
   const spend = new SpendTracker(exp.budget.per_experiment_usd);
   const usage = spend.record.bind(spend);
   const runner = getRunner(exp.runner);
   const base = { id, at: now.toISOString(), championBefore: champion.version };
-
-  const stop = monthlyStop(entries, now, exp.budget.monthly_usd, exp.budget.per_experiment_usd);
-  if (stop) {
-    // Not written to the ledger: nothing was attempted. The CLI exits with an error so the workflow flags it.
-    throw new BudgetExceeded(stop);
-  }
 
   let title = "(no proposal)";
   let rationale = "";
@@ -80,30 +87,28 @@ export async function runWith<C>(exp: Experiment, job: Job<C>, deps: LoopDeps): 
     });
     ({ title, rationale, candidate } = proposal);
     const c = proposal.candidate;
+    const run = (split: "dev" | "test") =>
+      runner.run(job, { experiment: exp.name, job: job.name, candidate: c, split }, { llm: deps.llm, exp, usage });
 
     const broken = job.checkRules(c, exp);
     if (broken) return finish({ status: "rejected", stage: "rules", reason: broken });
 
-    const devOut = await runner.run(job, { experiment: exp.name, job: job.name, candidate: c, split: "dev" }, { llm: deps.llm, exp, usage });
-    const dev = job.score(devOut, "dev");
-    const devSummary = { score: dev.score, avgOutputTokens: dev.avgOutputTokens };
-    if (exp.gate.screen_on_dev && dev.score <= champion.dev.score) {
+    const devOut = await run("dev");
+    const dev = job.score(devOut, "dev", exp);
+    const devSummary = { score: dev.score, details: dev.details };
+    if (exp.gate.screen_on_dev !== false && dev.score <= champion.dev.score) {
       return finish({
         status: "rejected",
         stage: "dev",
-        reason: `Dev accuracy ${(dev.score * 100).toFixed(1)}% did not beat the champion's ${(champion.dev.score * 100).toFixed(1)}%`,
+        reason: `Dev score ${fmt(exp, dev.score)} did not beat the champion's ${fmt(exp, champion.dev.score)}`,
         dev: devSummary,
       });
     }
 
-    const testOut = await runner.run(job, { experiment: exp.name, job: job.name, candidate: c, split: "test" }, { llm: deps.llm, exp, usage });
-    const test = job.score(testOut, "test");
-    const decision = decide(champion.test, test, {
-      marginPoints: exp.gate.margin_points,
-      maxPValue: exp.gate.max_p_value,
-      avgOutputTokensRatio: exp.limits.avg_output_tokens_ratio,
-    });
-    const testSummary = { score: test.score, avgOutputTokens: test.avgOutputTokens, decision };
+    const testOut = await run("test");
+    const test = job.score(testOut, "test", exp);
+    const decision = job.gate(champion.test, test, exp);
+    const testSummary = { score: test.score, details: test.details, decision };
     if (!decision.promote) {
       return finish({ status: "rejected", stage: "test", reason: decision.reason, dev: devSummary, test: testSummary });
     }
@@ -119,6 +124,9 @@ export async function runWith<C>(exp: Experiment, job: Job<C>, deps: LoopDeps): 
     });
     return finish({ status: "promoted", stage: "test", reason: decision.reason, dev: devSummary, test: testSummary });
   } catch (err) {
+    if (err instanceof BudgetExceeded) {
+      return finish({ status: "failed", stage: "budget", reason: err.message });
+    }
     const reason = err instanceof Error ? err.message : String(err);
     return finish({ status: "failed", stage: "error", reason });
   }

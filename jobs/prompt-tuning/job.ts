@@ -1,8 +1,9 @@
 import { readFileSync } from "node:fs";
-import type { EvalSummary } from "../../locked/gate";
+import { z } from "zod";
+import { accuracyGate } from "../../locked/gate";
 import { isCorrect, overlapsTest } from "../../locked/scorers/gsm8k";
 import type { Experiment } from "../../manager/experiment";
-import type { Job, ProposerHistoryRow, RunOutput, Split } from "../../manager/job";
+import type { EvalSummary, Job, ProposerHistoryRow, RunOutput, Split } from "../../manager/job";
 import { seededShuffle } from "../../manager/random";
 import { mapLimit } from "../../manager/runner";
 
@@ -10,6 +11,24 @@ import { mapLimit } from "../../manager/runner";
 export type PromptCandidate = { system: string; exampleIds: string[] };
 
 export type Problem = { id: string; question: string; answer: string; solution: string };
+
+type Replies = { items: Record<string, { reply: string; outputTokens: number }> };
+
+/** This job's numbers from the experiment file, checked. */
+const Settings = z.object({
+  limits: z.object({
+    avg_output_tokens_ratio: z.number().positive(),
+    max_prompt_tokens: z.number().int().positive(),
+    max_examples: z.number().int().min(0),
+  }),
+  gate: z.object({ margin_points: z.number().min(0), max_p_value: z.number().gt(0).max(1) }).passthrough(),
+  models: z.object({
+    answerer: z.string(),
+    answerer_effort: z.enum(["low", "medium", "high", "xhigh", "max"]),
+    answerer_max_tokens: z.number().int().positive(),
+  }).passthrough(),
+});
+const settings = (exp: Experiment) => Settings.parse(exp);
 
 const DATA = "locked/data/gsm8k";
 const cache = new Map<string, Problem[]>();
@@ -57,78 +76,109 @@ export const promptTuningJob: Job<PromptCandidate> = {
     exampleIds: [],
   }),
 
-  checkRules(c: PromptCandidate, exp: Experiment): string | null {
+  scope(exp) {
+    const s = settings(exp);
+    return {
+      canChange: [
+        "The system prompt: its instructions, wording, structure and answer format.",
+        `Worked examples: up to ${s.limits.max_examples}, chosen from a pool of 1,000 training problems.`,
+      ],
+      cannotChange: [
+        `The answering model (${s.models.answerer}), its effort setting (${s.models.answerer_effort}) and its ${s.models.answerer_max_tokens}-token reply limit.`,
+        `The proposing model (${exp.models.proposer}).`,
+        "The questions, the official answers, and how answers are marked.",
+        "The 300 locked test problems: the proposer never sees them, and examples may not quote them.",
+        "The gate, the margins, the spend caps and this list. All live in the locked folder, which only Kirsten can change.",
+        "Any code. Each change is a prompt and a list of example ids, nothing else.",
+        `Prompt length: at most about ${s.limits.max_prompt_tokens} tokens including examples.`,
+      ],
+      winsWhen: [
+        "It beats the champion on the 150 dev problems (otherwise the test set is never touched).",
+        `It beats the champion on the 300 locked test problems by at least ${s.gate.margin_points} percentage points.`,
+        `More test questions flipped from wrong to right than right to wrong, clearly enough that luck is unlikely (sign test p ≤ ${s.gate.max_p_value}).`,
+        `Its answers are no more than ${s.limits.avg_output_tokens_ratio}× as long as the champion's on average.`,
+      ],
+    };
+  },
+
+  checkRules(c, exp) {
+    const s = settings(exp);
     if (!c.system.trim()) return "The system prompt is empty";
-    if (c.exampleIds.length > exp.limits.max_examples)
-      return `${c.exampleIds.length} worked examples, limit ${exp.limits.max_examples}`;
+    if (c.exampleIds.length > s.limits.max_examples)
+      return `${c.exampleIds.length} worked examples, limit ${s.limits.max_examples}`;
     if (new Set(c.exampleIds).size !== c.exampleIds.length) return "The same worked example is used twice";
     const pool = new Set(loadProblems("pool").map((p) => p.id));
     const unknown = c.exampleIds.find((id) => !pool.has(id));
     if (unknown) return `Worked example ${unknown} is not in the example pool`;
     const full = renderSystem(c);
     const tokens = estimateTokens(full);
-    if (tokens > exp.limits.max_prompt_tokens)
-      return `Prompt is about ${tokens} tokens, limit ${exp.limits.max_prompt_tokens}`;
+    if (tokens > s.limits.max_prompt_tokens) return `Prompt is about ${tokens} tokens, limit ${s.limits.max_prompt_tokens}`;
     if (overlapsTest(full, loadProblems("test").map((p) => p.question)))
       return "Prompt contains text from a locked test question";
     return null;
   },
 
   async execute(spec, { llm, exp, usage }): Promise<RunOutput> {
+    const s = settings(exp);
     const system = renderSystem(spec.candidate);
     const problems = loadProblems(spec.split);
     const replies = await mapLimit(problems, 8, async (p) => {
       const r = await llm.complete({
-        model: exp.models.answerer,
+        model: s.models.answerer,
         system,
         user: p.question,
-        maxTokens: exp.models.answerer_max_tokens,
-        effort: exp.models.answerer_effort,
+        maxTokens: s.models.answerer_max_tokens,
+        effort: s.models.answerer_effort,
       });
-      usage(exp.models.answerer, r.inputTokens, r.outputTokens);
+      usage(s.models.answerer, r.inputTokens, r.outputTokens);
       return [p.id, { reply: r.text, outputTokens: r.outputTokens }] as const;
     });
-    return { items: Object.fromEntries(replies) };
+    return { items: Object.fromEntries(replies) } satisfies Replies;
   },
 
-  score(output: RunOutput, split: Split): EvalSummary {
+  score(output, split): EvalSummary {
+    const { items: replies } = output as Replies;
     const problems = loadProblems(split);
-    const items: Record<string, boolean> = {};
+    const items: Record<string, number> = {};
     let tokens = 0;
     for (const p of problems) {
-      const out = output.items[p.id];
+      const out = replies[p.id];
       if (!out) throw new Error(`No reply for ${p.id}`);
-      items[p.id] = isCorrect(out.reply, p.answer);
+      items[p.id] = isCorrect(out.reply, p.answer) ? 1 : 0;
       tokens += out.outputTokens;
     }
-    const right = Object.values(items).filter(Boolean).length;
-    return { score: right / problems.length, avgOutputTokens: tokens / problems.length, items };
+    const right = Object.values(items).reduce((a, b) => a + b, 0);
+    return { score: right / problems.length, details: { avgOutputTokens: tokens / problems.length }, items };
   },
 
-  notes(output: RunOutput, split: Split) {
+  gate(champion, challenger, exp) {
+    const s = settings(exp);
+    return accuracyGate(champion, challenger, {
+      marginPoints: s.gate.margin_points,
+      maxPValue: s.gate.max_p_value,
+      avgOutputTokensRatio: s.limits.avg_output_tokens_ratio,
+    });
+  },
+
+  notes(output, split) {
     if (split !== "dev") return undefined; // never keep test replies where the proposer can read them
+    const { items } = output as Replies;
     return loadProblems("dev")
-      .filter((p) => !isCorrect(output.items[p.id].reply, p.answer))
+      .filter((p) => !isCorrect(items[p.id].reply, p.answer))
       .slice(0, 10)
-      .map((p) => ({
-        id: p.id,
-        question: p.question,
-        expected: p.answer,
-        reply: output.items[p.id].reply.slice(-700),
-      }));
+      .map((p) => ({ id: p.id, question: p.question, expected: p.answer, reply: items[p.id].reply.slice(-700) }));
   },
 
   async propose({ exp, champion, history, attempt, llm, usage }) {
     const pool = seededShuffle(loadProblems("pool"), 1000 + attempt).slice(0, 20);
     const current = new Map(loadProblems("pool").map((p) => [p.id, p]));
-    const user = proposerBrief(exp, champion, history, pool, current);
     const r = await llm.complete({
       model: exp.models.proposer,
       system:
         "You improve a prompt for a small model that solves maths word problems. " +
         "Each turn you make one focused change, learning from what has already been tried. " +
         "Reply only with JSON matching the schema.",
-      user,
+      user: proposerBrief(exp, champion, history, pool, current),
       maxTokens: 16000,
       effort: exp.models.proposer_effort,
       jsonSchema: PROPOSAL_SCHEMA,
@@ -153,12 +203,13 @@ function proposerBrief(
   pool: Problem[],
   current: Map<string, Problem>,
 ): string {
+  const s = settings(exp);
   const failures = (champion.notes as Failure[] | undefined) ?? [];
   const recent = history.slice(-20);
   return [
     `GOAL: ${exp.goal}`,
-    `RULES: at most ${exp.limits.max_examples} worked examples; prompt plus examples under about ${exp.limits.max_prompt_tokens} tokens; ` +
-      `average answer length at most ${exp.limits.avg_output_tokens_ratio}x the champion's (${champion.dev.avgOutputTokens.toFixed(0)} output tokens now). ` +
+    `RULES: at most ${s.limits.max_examples} worked examples; prompt plus examples under about ${s.limits.max_prompt_tokens} tokens; ` +
+      `average answer length at most ${s.limits.avg_output_tokens_ratio}x the champion's (${champion.dev.details.avgOutputTokens.toFixed(0)} output tokens now). ` +
       `The scorer takes the number after the last "####" in a reply, or the last number if there is no "####". ` +
       `Model and settings are fixed: only the prompt and examples change.`,
     `CHAMPION v${champion.version}: dev accuracy ${(champion.dev.score * 100).toFixed(1)}% on 150 problems.`,

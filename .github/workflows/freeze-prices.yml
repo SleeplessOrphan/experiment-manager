@@ -1,0 +1,30 @@
+name: Freeze price data
+
+# Run once (and again only when rolling the test period forward). Downloads daily prices
+# for the forecasting experiment and commits them to locked/data/prices/.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  freeze:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx tsx scripts/freeze-prices.ts
+      - name: Commit
+        run: |
+          git config user.name "experiment-bot"
+          git config user.email "experiment-bot@users.noreply.github.com"
+          git add locked/data/prices/
+          git diff --cached --quiet && exit 0
+          git commit -m "Freeze price data for the forecasting experiment"
+          git push

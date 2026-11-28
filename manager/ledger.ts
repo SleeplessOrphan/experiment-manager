@@ -1,5 +1,5 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import type { EvalSummary, GateDecision } from "../locked/gate";
+import type { EvalSummary, GateDecision } from "./job";
 
 /** One row per attempt, pass or fail. Rows are only ever added, never edited. */
 export type LedgerEntry = {

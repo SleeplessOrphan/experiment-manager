@@ -1,10 +1,18 @@
 # LOCKED. Only Kirsten changes this file (see .github/CODEOWNERS).
 # The loop reads it; nothing the loop writes can change it.
 name: prompt-tuning
-goal: Raise Claude Haiku's accuracy on maths word problems without making its answers longer.
+goal: Raise a small model's accuracy on maths word problems by improving only its prompt, without making its answers longer.
 job: prompt-tuning
 runner: local            # later: a GPU runner name; nothing else changes
-reward: Accuracy on 300 locked GSM8K test problems (exact match on the final number).
+
+target:
+  metric: Share of the 300 locked test problems answered exactly right
+  value: 0.95
+  format: percent
+reward: >-
+  Score = correct answers / 300 on the locked GSM8K test set. An answer is correct when the number
+  after the last "####" in the reply (or the last number, if there is no "####") equals the official
+  answer exactly. No AI marks anything.
 
 limits:
   avg_output_tokens_ratio: 1.2   # challenger may use at most 1.2x the champion's average output tokens
@@ -17,12 +25,12 @@ gate:
   max_p_value: 0.1         # paired sign test on the questions that flipped
 
 budget:
-  per_experiment_usd: 0.30
+  per_experiment_usd: 0.40
   monthly_usd: 15
 
 models:
-  proposer: claude-sonnet-5-5
+  proposer: gemini-4-neon        # Google, released 18 Nov 2026
   proposer_effort: medium
-  answerer: claude-haiku-5-5
+  answerer: gpt-6-luna           # OpenAI's newest small model
   answerer_effort: low
   answerer_max_tokens: 2000
