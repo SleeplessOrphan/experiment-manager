@@ -1,0 +1,33 @@
+# LOCKED. Only Kirsten changes this file (see .github/CODEOWNERS).
+name: forecasting
+goal: Forecast whether SPY, QQQ, AAPL, MSFT and NVDA will close higher in 5 trading days, with better probabilities than simply guessing each stock's usual up-rate.
+job: forecasting
+runner: local
+
+target:
+  metric: Brier skill score on the locked test period (Jan 2025 to Jun 2026); 0 means no better than the usual up-rate
+  value: 0.02
+  format: decimal
+reward: >-
+  Score = 1 - (Brier score of the forecasts / Brier score of always forecasting each stock's
+  training-period up-rate), over every stock and day in the locked test period. The Brier score is
+  the average squared gap between the forecast probability and what happened (1 up, 0 not). The
+  forecast is the average of the training runs with different seeds.
+
+limits:
+  max_features: 12
+  seeds: 3
+
+gate:
+  screen_on_dev: true
+  margin: 0.003              # skill must rise by at least 0.003 on the locked test period
+  min_quarters_better: 4     # better in at least 4 of the 6 test quarters
+  max_ticker_drop: 0.005     # no stock may get worse than the champion by more than this
+
+budget:
+  per_experiment_usd: 0.25
+  monthly_usd: 8
+
+models:
+  proposer: gemini-4-neon
+  proposer_effort: medium

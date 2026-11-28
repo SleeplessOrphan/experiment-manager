@@ -4,7 +4,8 @@
 //   npm run loop -- rollback <experiment> <version>
 import { BudgetExceeded } from "../locked/spend";
 import { Ledger } from "./ledger";
-import { RoutedLlm } from "./llm";
+import { loadExperiment, modelsOf } from "./experiment";
+import { KEY_NAMES, RoutedLlm, providerOf } from "./llm";
 import { initChampion, runExperiment } from "./loop";
 
 const [command, name, arg] = process.argv.slice(2);
@@ -22,6 +23,15 @@ try {
       const e = await runExperiment(name, { llm: new RoutedLlm() });
       console.log(`${e.id} ${e.status} at ${e.stage}: ${e.title} | ${e.reason} | $${e.costUsd.toFixed(3)}`);
       if (e.status === "failed") process.exitCode = 1;
+    }
+  } else if (command === "keys") {
+    // Lists the API key secrets an experiment needs that aren't set. Exit code 3 if any are missing.
+    const missing = [...new Set(modelsOf(loadExperiment(name)).map((m) => KEY_NAMES[providerOf(m)]))].filter(
+      (k) => !process.env[k],
+    );
+    if (missing.length) {
+      console.log(`Missing secrets for ${name}: ${missing.join(", ")}`);
+      process.exitCode = 3;
     }
   } else if (command === "rollback") {
     const c = new Ledger(name).rollback(Number(arg));

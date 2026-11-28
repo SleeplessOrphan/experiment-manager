@@ -1,4 +1,4 @@
-import { experimentNames, experimentView, pct, usd } from "@/lib/data";
+import { experimentNames, experimentView, fmt, usd } from "@/lib/data";
 
 export const dynamic = "force-static";
 
@@ -17,7 +17,7 @@ export default function Home() {
           <p style={{ margin: "0 0 8px" }}>{exp.goal}</p>
           <span className="soft">
             {champion
-              ? `Champion v${champion.version}: ${pct(champion.test.score)} on the locked test · ${entries.length} attempts · ${usd(spentThisMonth)} of ${usd(exp.budget.monthly_usd)} this month`
+              ? `Champion v${champion.version}: ${fmt(exp, champion.test.score)} on the locked test (target ${fmt(exp, exp.target.value)}) · ${entries.length} attempts · ${usd(spentThisMonth)} of ${usd(exp.budget.monthly_usd)} this month`
               : "Not started yet"}
           </span>
         </a>

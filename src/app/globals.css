@@ -46,3 +46,12 @@ pre { background: var(--panel); padding: 14px 16px; border-radius: 8px; overflow
   .stack tr { display: grid; padding-block: 10px; border-bottom: 1px solid var(--rule); }
   .stack td { border: 0; padding: 2px 0; }
 }
+h3 { font-size: 17px; margin: 18px 0 6px; }
+.rules { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: clamp(20px, 4vw, 48px); border-top: 1px solid var(--rule); margin-top: 28px; }
+.rules ul { padding-left: 20px; }
+.rules li { margin-bottom: 6px; }
+.rules ul.in li::marker { content: "✓  "; color: var(--win); }
+.rules ul.out li::marker { content: "✕  "; color: var(--line); }
+.track { height: 10px; background: var(--panel); border-radius: 5px; overflow: hidden; max-width: 560px; }
+.track span { display: block; height: 100%; background: var(--line); }
+@media (max-width: 700px) { .rules { grid-template-columns: minmax(0, 1fr); } }

@@ -1,22 +1,20 @@
 name: Run experiment
 
-# Three experiments a day (07:00, 13:00 and 19:00 UTC), or on demand from the Actions tab.
+# Every experiment runs three times a day (07:00, 13:00 and 19:00 UTC), side by side, or on demand
+# from the Actions tab. Each experiment has its own data folder, so they never clash.
 on:
   schedule:
     - cron: "0 7,13,19 * * *"
   workflow_dispatch:
     inputs:
       experiment:
-        description: Experiment name (a file in locked/experiments/)
-        default: prompt-tuning
+        description: Experiment to run
+        type: choice
+        options: [all, prompt-tuning, forecasting]
+        default: all
       count:
         description: How many experiments to run, one after another
         default: "1"
-
-# Never two runs at once: each experiment builds on the last champion.
-concurrency:
-  group: experiment-loop
-  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -24,46 +22,66 @@ permissions:
 
 jobs:
   run:
+    strategy:
+      fail-fast: false
+      matrix:
+        experiment: [prompt-tuning, forecasting]
+    # Never two runs of the same experiment at once: each builds on the last champion.
+    concurrency:
+      group: experiment-${{ matrix.experiment }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
-      EXPERIMENT: ${{ inputs.experiment || 'prompt-tuning' }}
+      EXPERIMENT: ${{ matrix.experiment }}
       COUNT: ${{ inputs.count || '1' }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - name: Skip experiments not picked
+        id: picked
+        run: |
+          if [ -z "${{ inputs.experiment }}" ] || [ "${{ inputs.experiment }}" = all ] || [ "${{ inputs.experiment }}" = "$EXPERIMENT" ]; then
+            echo "yes=true" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.picked.outputs.yes == 'true'
+        uses: actions/checkout@v4
+      - if: steps.picked.outputs.yes == 'true'
+        uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
-      - name: Check the experiment has been started
+      - if: steps.picked.outputs.yes == 'true'
+        run: npm ci
+      - name: Check the experiment has been started and its keys are set
+        if: steps.picked.outputs.yes == 'true'
         id: check
-        env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
-          if [ -z "$ANTHROPIC_API_KEY" ]; then
-            echo "::notice::Skipped: add ANTHROPIC_API_KEY under Settings > Secrets and variables > Actions"
-          elif [ ! -f "data/$EXPERIMENT/champion.json" ]; then
-            echo "::notice::Skipped: run the Start experiment workflow first"
+          if [ ! -f "data/$EXPERIMENT/champion.json" ]; then
+            echo "::notice::$EXPERIMENT skipped: run the Start experiment workflow first"
+          elif ! npm run --silent loop -- keys "$EXPERIMENT"; then
+            echo "::notice::$EXPERIMENT skipped: add the missing secrets under Settings > Secrets and variables > Actions"
           else
             echo "ready=true" >> "$GITHUB_OUTPUT"
           fi
-      - if: steps.check.outputs.ready == 'true'
-        run: npm ci
       - name: Run
         if: steps.check.outputs.ready == 'true'
-        env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: npm run loop -- run "$EXPERIMENT" "$COUNT" 2>&1 | tee loop.log; exit ${PIPESTATUS[0]}
       - name: Save results
         if: always() && steps.check.outputs.ready == 'true'
         run: |
           git config user.name "experiment-bot"
           git config user.email "experiment-bot@users.noreply.github.com"
-          git add data/
+          git add "data/$EXPERIMENT/"
           git diff --cached --quiet && exit 0
           git commit -m "Experiment results for $EXPERIMENT"
-          git pull --rebase origin main
-          git push
+          # The other experiment may have pushed first; its files never overlap with ours.
+          for i in 1 2 3 4 5; do
+            git pull --rebase origin main && git push && exit 0
+            sleep $((i * 5))
+          done
+          exit 1
       - name: Flag a stop
         if: failure()
         uses: actions/github-script@v7
@@ -71,7 +89,7 @@ jobs:
           script: |
             const fs = require("fs");
             const log = fs.existsSync("loop.log") ? fs.readFileSync("loop.log", "utf8").slice(-3000) : "No log";
-            const title = "Experiment loop needs attention";
+            const title = `Experiment loop needs attention: ${process.env.EXPERIMENT}`;
             const body = `Run: ${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}\n\n\`\`\`\n${log}\n\`\`\``;
             const { data: open } = await github.rest.issues.listForRepo({ ...context.repo, state: "open" });
             const existing = open.find((i) => i.title === title);

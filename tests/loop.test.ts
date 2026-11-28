@@ -70,6 +70,24 @@ describe("experiment loop (fake model, no API cost)", () => {
     expect(rows[0].outcome).toBe("Lost on the locked test");
   });
 
+  it("runs a forecasting experiment end to end", async () => {
+    const root = fresh();
+    const llm = new FakeLlm();
+    const v1 = await initChampion("forecasting", { llm, dataRoot: root });
+    expect(Object.keys(v1.test.items)).toHaveLength(6); // six test quarters
+    llm.nextProposal = {
+      title: "Add market trend",
+      rationale: "Whole-market momentum may help single stocks.",
+      features: ["ret_5", "ret_20", "ma_gap_50", "vol_20", "vix_level", "spy_ret_20"],
+      pooled: true,
+      model_type: "logistic",
+      l2: 1, epochs: 300, learning_rate: 0.1, trees: 0, depth: 0, min_leaf: 0, subsample: 0,
+    };
+    const e = await runExperiment("forecasting", { llm, dataRoot: root });
+    expect(["promoted", "rejected"]).toContain(e.status);
+    expect(e.dev?.score).toBeTypeOf("number");
+  });
+
   it("keeps the starting prompt within the rules", () => {
     expect(promptTuningJob.checkRules(promptTuningJob.seed(), loadExperiment("prompt-tuning"))).toBeNull();
   });
